@@ -12,13 +12,39 @@ A permit application and review portal for the fictional City of Northbridge. Re
 
 ### 1. Prepare your local environment
 
-Use Ubuntu/Linux, Bash, Python 3.12, Node.js 22 or 24, and npm. Verify the prerequisites:
+The following setup targets Ubuntu 24.04 LTS (Python 3.12 is available in its standard repositories). On other Ubuntu releases, install Python 3.12 from a trusted distribution or use Ubuntu 24.04; do not replace the system Python.
+
+#### Install Ubuntu system packages
 
 ```bash
+sudo apt update
+sudo apt install -y git curl ca-certificates gnupg bash less \
+  python3.12 python3.12-venv python3-pip \
+  sqlite3 iproute2 psmisc procps
+```
+
+Install Node.js 24 LTS and its bundled npm using the official NodeSource repository setup for Debian/Ubuntu. Download and inspect the setup script before running it:
+
+```bash
+curl -fsSL https://deb.nodesource.com/setup_24.x -o /tmp/nodesource-setup.sh
+less /tmp/nodesource-setup.sh
+sudo bash /tmp/nodesource-setup.sh
+sudo apt install -y nodejs
+```
+
+Press q to exit less. Do not separately install Ubuntu's npm package when using NodeSource nodejs.
+
+Verify the prerequisites:
+
+```bash
+git --version
 python3.12 --version
 node --version
 npm --version
+sqlite3 --version
 ```
+
+SQLite is the default local database. No PostgreSQL server, Docker, AWS CLI, Terraform or AWS credentials are required for this local workflow.
 
 Clone the repository if you have not already done so:
 
@@ -36,6 +62,85 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements.lock
 mkdir -p data
 ```
+
+#### Complete application dependency inventory
+
+The installation commands above use the committed lockfiles; do not install these packages individually or substitute unpinned versions.
+
+Frontend direct runtime and build dependencies (all transitive dependencies are installed by npm ci from package-lock.json):
+
+```text
+@fontsource-variable/inter ^6.0.2
+lucide-react ^1.98.0
+react ^19.3.1
+react-dom ^19.3.1
+@types/react ^19.3.4
+@types/react-dom ^19.3.0
+esbuild ^0.28.2
+prettier ^3.10.3
+typescript ^5.9.3
+```
+
+Backend pinned dependencies (including transitive dependencies from requirements.lock):
+
+```text
+annotated-doc==0.0.7
+annotated-types==0.9.0
+anyio==4.17.0
+boto3==1.45.11
+botocore==1.45.11
+certifi==2026.11.20
+cffi==2.1.1
+charset-normalizer==3.5.3
+click==8.5.1
+cryptography==51.0.1
+fastapi==0.141.1
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.22
+jmespath==1.1.0
+pillow==13.0.0
+psycopg==3.3.11
+psycopg-binary==3.3.11
+pycparser==3.12
+pydantic==2.14.4
+pydantic_core==2.50.5
+PyJWT==2.15.1
+pypdf==6.21.4
+python-dateutil==4.0.0
+python-multipart==0.0.32
+reportlab==4.4.10
+s3transfer==0.19.5
+starlette==1.11.2
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.1
+uvicorn==0.52.1
+```
+
+#### Install automated browser test dependencies
+
+For the complete automated browser acceptance test, install Playwright, Chromium and all required Chromium OS libraries:
+
+```bash
+.venv/bin/python -m pip install playwright
+.venv/bin/python -m playwright install --with-deps chromium
+```
+
+Playwright is an additional test dependency, not part of the runtime lockfile. The --with-deps option installs the browser's required Ubuntu libraries. For manual testing, use an existing browser on the Ubuntu desktop.
+
+#### Optional PostgreSQL integration testing
+
+Only if testing the PostgreSQL profile locally:
+
+```bash
+sudo apt install -y postgresql postgresql-client
+sudo systemctl enable --now postgresql
+```
+
+Configure a disposable database and a dedicated test role with schema creation permissions, then set GOV_TEST_DSN as described under Run checks. Never point integration tests at production.
 
 ### 2. Check port 8000
 
@@ -146,7 +251,7 @@ For the Chromium acceptance test, install the test dependency in the same virtua
 
 ```bash
 .venv/bin/python -m pip install playwright
-.venv/bin/python -m playwright install chromium
+.venv/bin/python -m playwright install --with-deps chromium
 .venv/bin/python tests/browser.py
 ```
 
