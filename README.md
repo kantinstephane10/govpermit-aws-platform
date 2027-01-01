@@ -10,26 +10,114 @@ A permit application and review portal for the fictional City of Northbridge. Re
 
 ## Try the complete workflow
 
-Use Linux, Python 3.12, Node.js 22 or 24, and npm. Run the following from the cloned repository in Bash. The password prompt sets the initial local reviewer password. Use a unique value between 12 and 128 characters. Only a salted password hash is saved.
+### 1. Prepare your local environment
+
+Use Ubuntu/Linux, Bash, Python 3.12, Node.js 22 or 24, and npm. Verify the prerequisites:
+
+```bash
+python3.12 --version
+node --version
+npm --version
+```
+
+Clone the repository if you have not already done so:
+
+```bash
+git clone https://github.com/kantinstephane10/govpermit-aws-platform.git
+cd govpermit-aws-platform
+```
+
+From the repository root, install dependencies and build the frontend:
 
 ```bash
 npm ci
 npm run build
 python3.12 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: -r requirements.lock
-read -rsp "Initial reviewer password: " GOV_REVIEWER_PASSWORD
-echo
+mkdir -p data
+```
+
+### 2. Check port 8000
+
+```bash
+sudo ss -ltnp | grep ':8000'
+```
+
+If another GovPermit instance is running, stop it with Ctrl+C in its original terminal. If necessary, identify its PID from the output and stop that process with `kill PID` (replace PID with the actual process ID). Do not stop unrelated services.
+
+### 3. Configure the initial reviewer password
+
+Run the following command **by itself**:
+
+```bash
+read -rp "Enter reviewer password: " GOV_REVIEWER_PASSWORD
+```
+
+At the prompt, type a unique test password between 12 and 128 characters and press Enter. Do not paste the server startup command into the password prompt. This prompt displays the password while typing; use `read -rsp` followed by `echo` instead if you prefer hidden input.
+
+Then run:
+
+```bash
 export GOV_REVIEWER_PASSWORD
+```
+
+Verify that the variable is populated without printing the secret:
+
+```bash
+test -n "$GOV_REVIEWER_PASSWORD" && echo "Reviewer password configured"
+```
+
+### 4. Start GovPermit
+
+For a fresh, independent local test, select a new database filename once:
+
+```bash
+export GOV_DB="data/permits-$(date +%s).sqlite"
+echo "$GOV_DB"
+```
+
+Record the printed database path so you can reuse it later. Start the application in the same terminal:
+
+```bash
 GOV_MODE=local GOV_LOCAL=1 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --no-access-log
 ```
 
+Wait for `Application startup complete` and `Uvicorn running on http://127.0.0.1:8000`. Keep this terminal running.
+
+### 5. Test the resident workflow
+
 1. Open [GovPermit](http://127.0.0.1:8000) and choose **Create an account**. Use a fictional resident and a unique password.
-2. Choose **New application**, select **Building**, enter a project and address, and upload [project.txt](examples/project.txt). Save the reference number.
-3. Open the same address in a separate browser profile. Sign in as `reviewer@northbridge.test` with the password you entered at startup.
-4. Open the case, check the extracted text and choose **Start review**. Write a decision note and choose **Approve** or **Reject**.
+2. Choose **New application**, select **Building**, enter a project and address, and upload [project.txt](examples/project.txt).
+3. Submit the application and save its reference number.
+
+### 6. Test the reviewer workflow
+
+1. Open the same URL in a private browser window or separate browser profile.
+2. Sign in as `reviewer@northbridge.test` using the password entered in Step 3.
+3. Open the submitted case, check the extracted text and choose **Start review**.
+4. Write a decision note and choose **Approve** or **Reject**.
 5. Return to the resident dashboard, select **Refresh**, and open the notification. Approved applications include a PDF marked as a training copy.
 
-Local data persists in `data/permits.sqlite`. Changing the bootstrap password after first use does not rotate it. Use a fresh `GOV_DB` path to start an independent local exercise. Keep the HTTP development server on loopback and use synthetic data only.
+### 7. Restart and troubleshoot
+
+Stop the server with Ctrl+C. On subsequent startups, reuse the exact database path recorded in Step 4, for example:
+
+```bash
+ls -lt data/*.sqlite
+```
+
+```bash
+export GOV_DB="data/REPLACE-WITH-YOUR-EXISTING-FILENAME.sqlite"
+GOV_MODE=local GOV_LOCAL=1 .venv/bin/python -m uvicorn backend.app:app --host 127.0.0.1 --port 8000 --no-access-log
+```
+
+Replace the placeholder with your actual filename. The default database, when GOV_DB is not set, is `data/permits.sqlite`.
+
+- **Invalid reviewer credentials:** The initial password is used when the reviewer is first created. Changing GOV_REVIEWER_PASSWORD does not rotate an existing password. Use the original password or repeat Steps 3–4 with a fresh database for an independent test.
+- **Address already in use:** Follow Step 2 before restarting.
+- **Missing previous applications:** Verify that GOV_DB points to the same database used previously. A fresh database does not contain earlier accounts or applications.
+
+Only a salted password hash is saved. Keep existing databases if you need their records. Keep the HTTP development server on loopback and use synthetic data only.
 
 ## What the app enforces
 
