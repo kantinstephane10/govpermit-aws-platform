@@ -24,16 +24,17 @@ from fastapi import (
     Response,
     UploadFile,
 )
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, StreamingResponse
+from starlette.concurrency import run_in_threadpool
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import federation
-from .documents import certificate, extract
-from .store import CONFLICT, database, initialize, managed
+from .documents import certificate, inspect_upload
+from .store import CHUNK, parts, CONFLICT, database, initialize, managed
 
 ROOT = Path(__file__).resolve().parent.parent
-LIMIT = 2 * 1024 * 1024
+LIMIT = 1024**3
 REVIEWER = "reviewer@northbridge.test"
 SESSION_SECONDS = 8 * 3600
 KINDS = ["Building", "Business", "Environmental", "Transportation", "Professional"]
@@ -101,12 +102,22 @@ async def policy(request: Request, call_next):
         ):
             return Response(status_code=403)
         length = request.headers.get("content-length", "")
-        if not length.isdecimal() or int(length) > LIMIT + 32768:
+        upload = request.method == "POST" and request.url.path == "/api/cases"
+        ceiling = (LIMIT if upload else 2 * 1024**2) + 32768
+        if not length.isdecimal() or len(length) > 12 or int(length) > ceiling:
             return Response(
-                '{"detail":"Request exceeds the 2 MB file limit."}',
+                '{"detail":"Request too large."}',
                 413,
                 media_type="application/json",
             )
+        if upload and int(length) > 2 * 1024**2:
+            # Authenticate before the multipart parser spools large request bodies.
+            try:
+                actor = await run_in_threadpool(identity, request)
+            except HTTPException as exc:
+                return Response(status_code=exc.status_code)
+            if actor["role"] != "Resident":
+                return Response(status_code=403)
     rid = secrets.token_hex(12)
     start = time.monotonic()
     response = await call_next(request)
@@ -373,9 +384,13 @@ def submit(
             400,
             "Choose a permit category and enter at least three characters in each field.",
         )
-    raw = document.file.read(LIMIT + 1)
-    if len(raw) > LIMIT:
-        raise HTTPException(413, "Use a file up to 2 MB.")
+    source = document.file
+    size = source.seek(0, 2)
+    source.seek(0)
+    raw = source.read(5)
+    source.seek(0)
+    if size > LIMIT:
+        raise HTTPException(413, "Use a file up to 1 GiB.")
     filename = (document.filename or "").replace("\\", "/").split("/")[-1]
     if len(filename) > 120:
         raise HTTPException(400, "Shorten the file name.")
@@ -385,12 +400,15 @@ def submit(
     ):
         raise HTTPException(400, "Use a PDF or text document.")
     try:
-        excerpt = extract(filename, raw, managed_pdf=managed())
+        digest = hashlib.sha256(("\0".join(fields) + "\0").encode())
+        excerpt = inspect_upload(source, filename, size, digest, managed())
     except (ValueError, subprocess.SubprocessError):
         raise HTTPException(
             400, "Upload a UTF-8 text file or one-page PDF with selectable text."
         )
-    fingerprint = hashlib.sha256(("\0".join(fields) + "\0").encode() + raw).hexdigest()
+    fingerprint = digest.hexdigest()
+    # Empty bytes mark chunked content. NULL means archived in S3.
+    raw = source.read() if size <= 2 * 1024**2 else b""
     ref = "GP-" + secrets.token_hex(5).upper()
     stamp = now()
     try:
@@ -409,6 +427,12 @@ def submit(
                     fingerprint,
                 ),
             )
+            if not raw:
+                for index in range((size + CHUNK - 1) // CHUNK):
+                    db.execute(
+                        "INSERT INTO document_parts VALUES(?,?,?)",
+                        (ref, index, source.read(CHUNK)),
+                    )
             if managed():
                 db.execute(
                     "INSERT INTO jobs(id,case_id,kind,state,available) VALUES(?,?,'ingest','pending',0)",
@@ -517,9 +541,11 @@ def download(ref: str, user=Depends(identity)):
             raise HTTPException(409, "Document processing is pending.")
         from .worker import retrieve
 
-        raw = retrieve(ref)
-    return Response(
-        raw,
+        body = retrieve(ref)
+    else:
+        body = parts(ref) if raw == b"" else iter([raw])
+    return StreamingResponse(
+        body,
         media_type="application/octet-stream",
         headers={
             "Content-Disposition": "attachment; filename*=UTF-8''"

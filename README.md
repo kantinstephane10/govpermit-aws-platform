@@ -37,7 +37,7 @@ Local data persists in `data/permits.sqlite`. Changing the bootstrap password af
 | --- | --- |
 | Access | Residents can retrieve their own applications and files. Reviewers have a separate queue and cannot submit applications. |
 | Workflow | Submitted → In review → Approved or Rejected. A conditional update prevents two reviewers from committing conflicting final decisions. |
-| Documents | One single-page PDF or UTF-8 text file up to 2 MiB. Local PDF extraction requires selectable text. The text preview is capped at 6,000 characters. |
+| Documents | One single-page PDF or UTF-8 text file up to 1 GiB (1,073,741,824 bytes). Local PDFs and managed PDFs above 2 MiB require selectable text and must pass the resource-limited parser. The text preview is capped at 6,000 characters. |
 | Records | Each transition records the actor, time, status and note. An identical submission from the same resident is rejected. |
 | Dashboard | Counts, search, status filters, pagination, unread updates and mobile layouts. |
 | Managed profile | Cognito sign-in, PostgreSQL, S3 with KMS, SQS, Textract and SES. A separate worker processes durable jobs. |

@@ -5,13 +5,14 @@ import hashlib
 import logging
 import os
 import time
+import tempfile
 from functools import lru_cache
 
 import boto3
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from .store import database, managed
+from .store import database, managed, parts
 
 log = logging.getLogger("govpermit.worker")
 
@@ -32,13 +33,27 @@ def retrieve(ref):
     response = service("s3").get_object(
         Bucket=os.environ["GOV_BUCKET"], Key=f"cases/{ref}/document"
     )
-    return response["Body"].read()
+    body = response["Body"]
+    try:
+        yield from body.iter_chunks(chunk_size=1024**2)
+    finally:
+        body.close()
 
 
 def archive(case):
-    raw = case["document"]
+    with tempfile.TemporaryFile() as spool:
+        digest = hashlib.sha256()
+        blocks = parts(case["id"]) if case["document"] == b"" else [case["document"]]
+        for block in blocks:
+            digest.update(block)
+            spool.write(block)
+        spool.seek(0)
+        return upload(case, spool, digest.digest())
+
+
+def upload(case, raw, expected):
     key = f"cases/{case['id']}/document"
-    checksum = base64.b64encode(hashlib.sha256(raw).digest()).decode()
+    checksum = base64.b64encode(expected).decode()
     try:
         service("s3").put_object(
             Bucket=os.environ["GOV_BUCKET"],
@@ -50,10 +65,12 @@ def archive(case):
             SSEKMSKeyId=os.environ["GOV_KMS_KEY"],
         )
     except ClientError as e:
-        if (
-            e.response["ResponseMetadata"]["HTTPStatusCode"] != 412
-            or retrieve(case["id"]) != raw
-        ):
+        if e.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
+            raise
+        existing = hashlib.sha256()
+        for block in retrieve(case["id"]):
+            existing.update(block)
+        if existing.digest() != expected:
             raise
     if case["excerpt"]:
         return case["excerpt"]
@@ -120,6 +137,7 @@ def process(job_id):
             raise ValueError("Unknown job type")
         with database() as db:
             if job["kind"] == "ingest":
+                db.execute("DELETE FROM document_parts WHERE case_id=?", (job["case_id"],))
                 db.execute(
                     "UPDATE cases SET document=NULL,excerpt=? WHERE id=?",
                     (text, job["case_id"]),

@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS cases(
  fingerprint TEXT, UNIQUE(owner,fingerprint));
 CREATE INDEX IF NOT EXISTS owner_cases ON cases(owner,created);
 CREATE INDEX IF NOT EXISTS recent_cases ON cases(created);
+CREATE TABLE IF NOT EXISTS document_parts(
+ case_id TEXT REFERENCES cases ON DELETE CASCADE, part INTEGER, payload BLOB NOT NULL,
+ PRIMARY KEY(case_id,part));
 CREATE TABLE IF NOT EXISTS events(
  id INTEGER PRIMARY KEY, case_id TEXT REFERENCES cases, actor TEXT REFERENCES people,
  status TEXT, note TEXT, stamp TEXT, seen INTEGER DEFAULT 0);
@@ -97,3 +100,39 @@ def initialize():
 
 if __name__ == "__main__":
     initialize()
+
+
+CHUNK = 4 * 1024**2
+
+
+def parts(ref):
+    # StreamingResponse may resume on a different thread after each yield.
+    # Release the connection before yielding to keep SQLite thread affinity.
+    if managed() or os.getenv("GOV_DSN"):
+        # A server-side cursor streams a consistent snapshot on one connection.
+        with database() as db, db.con.cursor(name="document_stream") as cursor:
+            cursor.itersize = 1
+            cursor.execute(
+                "SELECT payload FROM document_parts WHERE case_id=%s ORDER BY part",
+                (ref,),
+            )
+            found = False
+            for row in cursor:
+                found = True
+                yield row["payload"]
+            if not found:
+                raise RuntimeError("Missing document parts")
+        return
+    index = 0
+    while True:
+        with database() as db:
+            row = db.execute(
+                "SELECT payload FROM document_parts WHERE case_id=? AND part=?",
+                (ref, index),
+            ).fetchone()
+        if row is None:
+            if index == 0:
+                raise RuntimeError("Missing document parts")
+            return
+        yield row["payload"]
+        index += 1

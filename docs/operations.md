@@ -29,7 +29,7 @@ Managed mode uses two web deployments from the same source. Put the resident ins
 
 ## Processing and recovery
 
-The API stores the initial upload and a pending job in a single database transaction. Encrypt the database, backups and replicas. The worker sends only the job identifier to SQS, conditionally writes the object to S3 and extracts PDF text using Textract. A successful transaction clears the temporary file bytes from the live case row. The API blocks review while processing is incomplete. S3 versioning, malware scanning and retention controls must be configured separately.
+The API stores the initial upload and a pending job in a single database transaction. Encrypt the database, backups and replicas. The worker sends only the job identifier to SQS, conditionally writes the object to S3 and uses Textract for PDFs up to 2 MiB. Larger PDFs require embedded text extracted by the API in a resource-limited subprocess. A successful transaction clears the temporary file bytes from the live case and its document_parts rows. The API blocks review while processing is incomplete. S3 versioning, malware scanning and retention controls must be configured separately.
 
 Final decisions and email jobs commit together. The notification contains no permit decision. The resident reads the authoritative result after signing in. Repeated messages for completed jobs are ignored. If the process stops after SES accepts an email but before the database records completion, a retry can send a second notice. Reconcile uncertain deliveries before replay.
 
@@ -54,3 +54,11 @@ The repository includes two packaging paths.
 | Functional acceptance | Live federation, AWS permissions, S3, KMS, SQS, Textract and SES tests. Validate permit rules, translations, issuance authority and any required fee processing with the agency. |
 
 The supplied application uses fictional records and clearly marked training PDFs. Do not use it to approve real permits or collect money.
+
+## Large uploads
+
+The limit for the single document is 1 GiB. Allow an additional 32 KiB for multipart framing on POST /api/cases. Configure any external proxy to allow at least 1,025 MiB on that route and size timeouts for slow clients. Preserve Content-Length. Leave other routes restricted. Apply per-user rate limits and bound concurrent transfers.
+
+Deploy the schema initializer and new worker before accepting uploads on updated API instances. Existing inline documents remain readable. Larger files use 4 MiB rows in document_parts within the submission transaction. Empty inline bytes indicate pending parts and NULL indicates archived content. Do not run older workers against pending chunked records.
+
+Budget temporary disk for a full file per concurrent API upload and worker transfer plus database space, transaction logs and backups. Monitor free space and job age. A 1 GiB transfer in 300 seconds requires over 3.4 MiB/s. Ensure worker lease and queue visibility cover the entire transfer and retries. The PDF parser retains its memory and CPU limits. Complex or image-only large PDFs may fail validation even within the byte limit.

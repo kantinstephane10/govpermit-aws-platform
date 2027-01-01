@@ -183,15 +183,45 @@ class Workflow(unittest.TestCase):
             pdf(2),
         ]:
             self.assertEqual(self.submit(file).status_code, 400)
-        self.assertEqual(
-            self.submit(("large.txt", b"0" * (2 * 1024 * 1024 + 1))).status_code, 413
-        )
+        data = b"0" * (4 * 1024**2 - 1) + "é".encode()
+        with patch("backend.app.LIMIT", len(data)):
+            result = self.submit(("large.txt", data))
+            self.assertEqual(result.status_code, 201, result.text)
+            path = "/api/cases/" + result.json()["id"]
+            self.assertEqual(self.api.get(path + "/document").content, data)
+            self.assertEqual(self.submit(("large.txt", data)).status_code, 409)
+            self.assertEqual(self.submit(("large.txt", data + b"x")).status_code, 413)
+            self.assertEqual(self.submit(("bad.txt", data[:-1])).status_code, 400)
         result = self.submit(pdf())
         self.assertEqual(result.status_code, 201, result.text)
         self.assertIn(
             "Northbridge permit plan",
             self.api.get("/api/cases/" + result.json()["id"]).json()["excerpt"],
         )
+
+    def test_chunked_archive(self):
+        from backend import worker
+        from backend.store import database
+
+        content = b"plan " * 900000
+        ref = self.submit(("plans.txt", content)).json()["id"]
+        with database() as db:
+            case = db.execute("SELECT * FROM cases WHERE id=?", (ref,)).fetchone()
+        self.assertEqual(case["document"], b"")
+
+        def check_upload(**kwargs):
+            self.assertEqual(kwargs["Body"].read(), content)
+            self.assertEqual(kwargs["IfNoneMatch"], "*")
+
+        with patch.dict(os.environ, {"GOV_BUCKET": "test", "GOV_KMS_KEY": "key"}):
+            with patch.object(worker, "service") as client:
+                client.return_value.put_object.side_effect = check_upload
+                self.assertEqual(worker.archive(case), case["excerpt"])
+                client.return_value.put_object.assert_called_once()
+                body = client.return_value.get_object.return_value["Body"]
+                body.iter_chunks.return_value = [content[:100], content[100:]]
+                self.assertEqual(b"".join(worker.retrieve(ref)), content)
+                body.close.assert_called_once()
 
     def test_concurrent_decisions(self):
         path = self.create()

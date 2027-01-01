@@ -532,6 +532,9 @@ function App() {
                   e.preventDefault();
                   const f = new FormData(e.currentTarget);
                   run(async () => {
+                    const file = f.get("document");
+                    if (file instanceof File && file.size > 1024 ** 3)
+                      throw new Error("Choose a file up to 1 GiB (1,024 MiB).");
                     const result = await api("cases", f);
                     await open(result.id);
                   });
@@ -585,7 +588,7 @@ function App() {
                     <UploadCloud />
                     {filename || "Choose a file"}
                     <small>
-                      Single-page PDF with text or TXT · 2 MB maximum
+                      Single-page PDF with text or TXT · 1 GiB maximum (1,024 MiB)
                     </small>
                     <input
                       type="file"
